@@ -1,0 +1,75 @@
+# Analytics: every 30 s reads MySQL, computes stats, writes them to MongoDB.
+# Kept at exactly 1 replica on purpose: it is a periodic batch worker, so extra
+# replicas would only repeat the same aggregation. No Service: nothing calls it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics
+  labels: { app: analytics, tier: backend }
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # never two workers at once, even during an update
+  selector:
+    matchLabels: { app: analytics }
+  template:
+    metadata:
+      labels: { app: analytics, tier: backend }
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001 # "app" user created in the analytics Dockerfile
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: analytics
+          image: acit3495-p2-analytics
+          imagePullPolicy: Always
+          ports:
+            - name: health
+              containerPort: 8000
+          env:
+            - name: DB_HOST
+              value: mysql
+            - name: DB_NAME
+              valueFrom: { configMapKeyRef: { name: app-config, key: MYSQL_DATABASE } }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ANALYTICS_DB_USER } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ANALYTICS_DB_PASSWORD } }
+            - name: MONGO_HOST
+              value: mongo
+            - name: MONGO_DB
+              valueFrom: { configMapKeyRef: { name: app-config, key: MONGO_DB } }
+            - name: MONGO_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_WRITER_USER } }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_WRITER_PASSWORD } }
+            - name: ANALYTICS_INTERVAL_SECONDS
+              valueFrom: { configMapKeyRef: { name: app-config, key: ANALYTICS_INTERVAL_SECONDS } }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+          # /health reports unhealthy if no cycle has succeeded recently (it has its own
+          # 120 s start-up grace), so it is a real liveness signal for this worker.
+          readinessProbe:
+            httpGet: { path: /health, port: health }
+            periodSeconds: 15
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health, port: health }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

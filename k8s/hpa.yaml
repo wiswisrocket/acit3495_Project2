@@ -1,0 +1,72 @@
+# Horizontal Pod Autoscalers.
+#
+# How the HPA decides (every 15 s):
+#   desiredReplicas = ceil( currentReplicas * currentCPU% / targetCPU% )
+# where CPU% is average pod CPU usage divided by the pod's CPU *request*.
+# Example: 2 pods at 120% of a 60% target -> ceil(2 * 120 / 60) = 4 pods.
+#
+# CPU numbers come from metrics-server, which GKE installs by default
+# (check with: kubectl top pods -n analytics).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: enter-data
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: enter-data
+  minReplicas: 1
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60 # 60% of the 200m request = 120m per pod
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0 # react immediately (this is the default too)
+      selectPolicy: Max
+      policies:
+        - type: Percent # at most double every 15 s ...
+          value: 100
+          periodSeconds: 15
+        - type: Pods # ... or add 2 pods, whichever is more
+          value: 2
+          periodSeconds: 15
+    scaleDown:
+      # Default is 300 s, which makes scale-in take 5+ minutes. 60 s is enough to
+      # avoid flapping between replica counts while keeping the demo short.
+      stabilizationWindowSeconds: 60
+      selectPolicy: Max
+      policies:
+        - type: Percent # remove at most half the pods every 30 s
+          value: 50
+          periodSeconds: 30
+---
+# auth also gets an HPA. With the 5 s token cache in enter-data it sees far less
+# traffic than enter-data, so expect it to stay near 1 replica; whether it scales
+# (or not) is part of the bottleneck discussion in the report.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: auth
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: auth
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60

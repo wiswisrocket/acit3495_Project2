@@ -1,0 +1,97 @@
+# MySQL: raw measurements and users. One replica with its own persistent disk.
+# A StatefulSet gives the pod a stable name (mysql-0) and keeps its PVC across restarts.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  labels: { app: mysql, tier: data }
+spec:
+  clusterIP: None # headless: "mysql" resolves straight to the pod
+  selector: { app: mysql }
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  labels: { app: mysql, tier: data }
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels: { app: mysql }
+  template:
+    metadata:
+      labels: { app: mysql, tier: data }
+    spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MYSQL_ROOT_PASSWORD } }
+            - name: MYSQL_DATABASE
+              valueFrom: { configMapKeyRef: { name: app-config, key: MYSQL_DATABASE } }
+            # read by the init script to create one least-privilege account per service
+            - name: AUTH_DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: AUTH_DB_USER } }
+            - name: AUTH_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: AUTH_DB_PASSWORD } }
+            - name: ENTER_DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ENTER_DB_USER } }
+            - name: ENTER_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ENTER_DB_PASSWORD } }
+            - name: ANALYTICS_DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ANALYTICS_DB_USER } }
+            - name: ANALYTICS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ANALYTICS_DB_PASSWORD } }
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          # First start runs the init script with networking off, so this can take a while.
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30 # up to 5 minutes
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+              subPath: mysql # a fresh disk has lost+found at its root, which MySQL refuses to initialise over
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: mysql-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # no storageClassName: uses the cluster default (standard-rwo, a balanced persistent disk on GKE)
+        resources:
+          requests:
+            storage: 5Gi

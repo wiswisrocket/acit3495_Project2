@@ -1,0 +1,88 @@
+# Show Results: login page and the stats API (reads MongoDB). Public via its own LoadBalancer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: show-results
+  labels: { app: show-results, tier: frontend }
+spec:
+  type: LoadBalancer
+  selector: { app: show-results }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: show-results
+  labels: { app: show-results, tier: frontend }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: show-results }
+  template:
+    metadata:
+      labels: { app: show-results, tier: frontend }
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-for-mongo
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z -w 2 mongo 27017; do echo waiting for mongo; sleep 3; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 50m, memory: 32Mi }
+      containers:
+        - name: show-results
+          image: acit3495-p2-show-results
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: AUTH_URL
+              value: http://auth:4000
+            - name: MONGO_HOST
+              value: mongo
+            - name: MONGO_DB
+              valueFrom: { configMapKeyRef: { name: app-config, key: MONGO_DB } }
+            - name: MONGO_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_READER_USER } }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_READER_PASSWORD } }
+            - name: COOKIE_SECURE
+              valueFrom: { configMapKeyRef: { name: app-config, key: COOKIE_SECURE } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

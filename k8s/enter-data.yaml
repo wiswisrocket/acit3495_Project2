@@ -1,0 +1,95 @@
+# Enter Data: login page and the write API (POST /api/data -> MySQL).
+# This is the main service scaled by the HPA (hpa.yaml), so spec.replicas is left out:
+# if it were set here, every "kubectl apply" would reset the HPA's choice.
+# Exposed to the internet through a LoadBalancer Service (GCP creates a public IP).
+apiVersion: v1
+kind: Service
+metadata:
+  name: enter-data
+  labels: { app: enter-data, tier: frontend }
+spec:
+  type: LoadBalancer
+  selector: { app: enter-data }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: enter-data
+  labels: { app: enter-data, tier: frontend }
+spec:
+  selector:
+    matchLabels: { app: enter-data }
+  template:
+    metadata:
+      labels: { app: enter-data, tier: frontend }
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z -w 2 mysql 3306; do echo waiting for mysql; sleep 3; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 50m, memory: 32Mi }
+      containers:
+        - name: enter-data
+          image: acit3495-p2-enter-data
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: AUTH_URL
+              value: http://auth:4000
+            - name: DB_HOST
+              value: mysql
+            - name: DB_NAME
+              valueFrom: { configMapKeyRef: { name: app-config, key: MYSQL_DATABASE } }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ENTER_DB_USER } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ENTER_DB_PASSWORD } }
+            - name: COOKIE_SECURE
+              valueFrom: { configMapKeyRef: { name: app-config, key: COOKIE_SECURE } }
+            - name: VERIFY_CACHE_MS
+              valueFrom: { configMapKeyRef: { name: app-config, key: VERIFY_CACHE_MS } }
+          # The HPA measures CPU as a percentage of the *request* (200m here).
+          # Node.js is single-threaded, so one pod tops out around 1 core; the 500m
+          # limit makes a single pod saturate early, which is what lets scaling show up.
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

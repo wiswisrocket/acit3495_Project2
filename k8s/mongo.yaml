@@ -1,0 +1,91 @@
+# MongoDB: computed statistics written by analytics, read by show-results.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+  labels: { app: mongo, tier: data }
+spec:
+  clusterIP: None
+  selector: { app: mongo }
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  labels: { app: mongo, tier: data }
+spec:
+  serviceName: mongo
+  replicas: 1
+  selector:
+    matchLabels: { app: mongo }
+  template:
+    metadata:
+      labels: { app: mongo, tier: data }
+    spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mongo
+          image: mongo:7
+          ports:
+            - name: mongo
+              containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_ROOT_USER } }
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_ROOT_PASSWORD } }
+            - name: MONGO_DB
+              valueFrom: { configMapKeyRef: { name: app-config, key: MONGO_DB } }
+            - name: MONGO_WRITER_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_WRITER_USER } }
+            - name: MONGO_WRITER_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_WRITER_PASSWORD } }
+            - name: MONGO_READER_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_READER_USER } }
+            - name: MONGO_READER_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_READER_PASSWORD } }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          startupProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 15
+            timeoutSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+              subPath: mongo
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: mongo-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

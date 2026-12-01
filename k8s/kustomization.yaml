@@ -1,0 +1,50 @@
+# Deploy everything with:   kubectl apply -k k8s/
+# (scripts/deploy.sh creates the Secret from .env first, then runs this.)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: analytics
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: analytics-system
+
+resources:
+  - namespace.yaml
+  - config.yaml
+  - mysql.yaml
+  - mongo.yaml
+  - auth.yaml
+  - enter-data.yaml
+  - show-results.yaml
+  - analytics.yaml
+  - hpa.yaml
+  - network-policies.yaml
+
+# The database init scripts (same ones Docker Compose uses) become ConfigMaps
+# mounted into /docker-entrypoint-initdb.d. They only run on an empty disk.
+configMapGenerator:
+  - name: mysql-init
+    files:
+      - 10-init.sh=db/mysql-init.sh
+  - name: mongo-init
+    files:
+      - 10-init.sh=db/mongo-init.sh
+generatorOptions:
+  disableNameSuffixHash: true
+
+# Images are built and pushed to GHCR by .github/workflows/ci.yml on every push to main.
+# Swap "latest" for a commit tag (e.g. sha-1a2b3c4) to pin an exact build.
+images:
+  - name: acit3495-p2-auth
+    newName: ghcr.io/wiswisrocket/acit3495-p2-auth
+    newTag: latest
+  - name: acit3495-p2-enter-data
+    newName: ghcr.io/wiswisrocket/acit3495-p2-enter-data
+    newTag: latest
+  - name: acit3495-p2-show-results
+    newName: ghcr.io/wiswisrocket/acit3495-p2-show-results
+    newTag: latest
+  - name: acit3495-p2-analytics
+    newName: ghcr.io/wiswisrocket/acit3495-p2-analytics
+    newTag: latest
