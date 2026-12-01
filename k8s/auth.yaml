@@ -1,0 +1,94 @@
+# Authentication service: issues JWTs on login, verifies them for the two web apps.
+# Internal only (ClusterIP). Scaled by the HPA in hpa.yaml, so spec.replicas is left out.
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth
+  labels: { app: auth, tier: backend }
+spec:
+  type: ClusterIP
+  selector: { app: auth }
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+  labels: { app: auth, tier: backend }
+spec:
+  selector:
+    matchLabels: { app: auth }
+  template:
+    metadata:
+      labels: { app: auth, tier: backend }
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull # optional; ignored if the images are public
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # "node" user in node:20-alpine
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      # The seed user is created at startup with a short retry window, so wait for MySQL first.
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z -w 2 mysql 3306; do echo waiting for mysql; sleep 3; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 50m, memory: 32Mi }
+      containers:
+        - name: auth
+          image: acit3495-p2-auth
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 4000
+          env:
+            - name: PORT
+              value: "4000"
+            - name: DB_HOST
+              value: mysql
+            - name: DB_NAME
+              valueFrom: { configMapKeyRef: { name: app-config, key: MYSQL_DATABASE } }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: AUTH_DB_USER } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: AUTH_DB_PASSWORD } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: JWT_SECRET } }
+            - name: SEED_USERNAME
+              valueFrom: { secretKeyRef: { name: app-secrets, key: SEED_USERNAME } }
+            - name: SEED_PASSWORD
+              valueFrom: { secretKeyRef: { name: app-secrets, key: SEED_PASSWORD } }
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 192Mi }
+          # Ready = can reach MySQL. Alive = process answers on its port.
+          # Liveness deliberately does not check the database, so a MySQL outage
+          # takes pods out of rotation instead of restarting them in a loop.
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

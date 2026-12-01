@@ -1,0 +1,16 @@
+# Non-secret settings shared by the services.
+# Passwords, DB usernames and the JWT secret live in the Secret "app-secrets",
+# created from .env by scripts/deploy.sh (never committed).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  MYSQL_DATABASE: analytics_db
+  MONGO_DB: analytics
+  ANALYTICS_INTERVAL_SECONDS: "30"
+  # true only when served over HTTPS; the LoadBalancers here are plain HTTP
+  COOKIE_SECURE: "false"
+  # How long enter-data trusts a verified token before asking auth again (ms).
+  # Set to "1" to effectively disable the cache and push every request through auth.
+  VERIFY_CACHE_MS: "5000"
