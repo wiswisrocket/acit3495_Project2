@@ -6,7 +6,7 @@ set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}"
 CLUSTER="${CLUSTER:-analytics-cluster}"
-ZONE="${ZONE:-us-west1-a}"            # Oregon: closest region to Vancouver
+ZONE="${ZONE:-us-west1-b}"            # Oregon: closest region to Vancouver (us-west1-a had a stockout)
 NODES="${NODES:-3}"
 MACHINE="${MACHINE:-e2-standard-2}"   # 2 vCPU, 8 GB per node
 

@@ -4,6 +4,35 @@ The Project 1 microservices application (Data Collection and Analytics System), 
 
 Team: Luis Labao, Joshua Domino, Michael Mehram, Katrina de Guzman
 
+## Team quick reference
+
+The cluster is already deployed. Teammates don't run Part A; connect to the running cluster instead.
+
+| Item | Value |
+|---|---|
+| GCP project ID | `project-6846aee9-75f5-4ddd-8a9` |
+| Zone | `us-west1-b` |
+| Cluster | `analytics-cluster` |
+| Namespace | `analytics` |
+| Enter Data | http://136.67.231.106 |
+| Show Results | http://35.247.42.214 |
+| Web and k6 login | in the team Discord chat (never commit it) |
+
+The IPs stay the same while the cluster exists, including while it's paused. If they ever stop answering, check `kubectl -n analytics get svc`.
+
+**Connect (each teammate, once, in your own Cloud Shell).** The project owner first adds your Google account under IAM & Admin → IAM → Grant access, with the role **Kubernetes Engine Developer**. Then:
+```bash
+gcloud config set project project-6846aee9-75f5-4ddd-8a9
+gcloud container clusters get-credentials analytics-cluster --zone us-west1-b
+kubectl -n analytics get pods,hpa      # lists the pods = you're in
+```
+
+**Rules**
+- One cluster for the whole team. Only the project owner runs `create-cluster.sh`, `deploy.sh` and `teardown.sh`.
+- The nodes are paused between work sessions to save money (see [Cost and cleanup](#cost-and-cleanup)). Post in the group chat before starting or stopping them, so nobody is mid-test.
+- Only one load test runs at a time. Two at once double the traffic and spoil both sets of numbers.
+- Every run's files go in `loadtest/results/` and get pushed to the repo.
+
 ## Architecture
 
 ```mermaid
@@ -93,7 +122,7 @@ cd acit3495_project2
 ```bash
 bash scripts/create-cluster.sh
 ```
-This creates a 3-node zonal cluster in `us-west1-a` (Oregon) with Dataplane V2, which enforces the NetworkPolicies. It also points `kubectl` at the cluster.
+This creates a 3-node zonal cluster in `us-west1-b` (Oregon) with Dataplane V2, which enforces the NetworkPolicies. It also points `kubectl` at the cluster. If GCP reports a stockout (`GCE_STOCKOUT`, not enough resources in the zone), delete the failed cluster and retry elsewhere, e.g. `ZONE=us-west1-c bash scripts/create-cluster.sh`. Use that same `ZONE=` with `teardown.sh` and the resize commands later.
 
 **Step 4: Fill in the secrets.**
 ```bash
@@ -221,19 +250,55 @@ This gives `full.png` (throughput and errors, response time, replicas and CPU on
 - [ ] `full.png` and `full-phases.md`
 - [ ] Optional: the no-scaling comparison and the cache-off experiment
 
-## Demo outline (about 10 min)
+## Demo (recorded, about 13 min)
 
-1. Architecture diagram, plus `kubectl get all` in the GCP console. Explain what each object is for.
-2. Open both apps in the browser, submit values, and show the stats updating (services talking to each other).
-3. Show `hpa.yaml` and explain the min/max, the target and the formula.
-4. Split screen: k6 `increasing` on one side, `kubectl get hpa -w` and `get pods -w` on the other. Point out replicas rising.
-5. Drop the load and show scale-in (about 1-2 min with the 60 s window). Keep a screen recording of a full run as a backup.
-6. Show the charts and the results table, and answer the four analysis questions.
+Each person records their own segment on their own time, during a shared recording window when the cluster is running. One editor stitches the four clips into one video.
+
+| # | Segment | Presenter | Time | Needs the cluster |
+|---|---|---|---|---|
+| 1 | Deployment on GKE: GCP cluster page, architecture, `kubectl -n analytics get all,pvc,hpa,networkpolicy`, probes and limits in `k8s/enter-data.yaml` | Person 1 | 3 min | Yes |
+| 2 | App works and services communicate: both apps in the browser, the request chain, logs, the network policy check | Person 2 | 3 min | Yes |
+| 3 | HPA config, then live scale-out and scale-in: k6 and the watch in two Cloud Shell tabs side by side | Person 3, alone | 5 min | Yes |
+| 4 | Load testing and results: how `load.js` works, then the charts, the phase table and the four analysis questions | Person 4 | 2 min | No |
+
+**Segment 2, network policy check** (enter-data may reach MySQL, show-results may not):
+```bash
+CHECK="const s=require('net').connect(3306,'mysql');s.setTimeout(3000);s.on('connect',()=>{console.log('mysql: reachable');process.exit(0)});s.on('timeout',()=>{console.log('mysql: blocked');process.exit(1)});s.on('error',e=>{console.log('mysql: '+e.code);process.exit(1)})"
+kubectl -n analytics exec deploy/enter-data -- node -e "$CHECK"     # mysql: reachable
+kubectl -n analytics exec deploy/show-results -- node -e "$CHECK"   # mysql: blocked
+```
+
+**Segment 3, the two tabs.** First check `kubectl -n analytics get hpa` shows enter-data at 1 replica with low CPU. Then:
+```bash
+# tab 1: refreshes every 5 s with a clock in the header, so trimmed waits still read as real
+watch -n 5 'kubectl -n analytics get hpa; echo; kubectl -n analytics get pods -l app=enter-data'
+
+# tab 2: a shortened ramp
+k6 run -e BASE_URL=$BASE_URL -e USERNAME=$K6_USER -e PASSWORD=$K6_PASS \
+  -e PROFILE=increasing -e RAMP=2m -e HOLD=2m -e PEAK_RPS=<calibrated> loadtest/k6/load.js
+```
+When k6 ends, the 60 s window passes and replicas halve every 30 s back to 1, about 2-3 minutes. Keep a recorded run from Part C as a backup.
+
+**Recording rules**
+- Post "recording now" and "done" in the group chat. While someone records, nobody else runs a load test or changes the cluster.
+- Screen plus camera, 1080p, large font in Cloud Shell and the browser, notifications off. `.env` and passwords never on screen.
+- Open with "I'm ___, and I'll cover ___". Keep to the segment time. Name the clip `seg<N>-<name>.mp4`.
+- Editor: clips in order 1 to 4, trim the scale-in waiting but keep the watch clock visible on both sides of each cut, and have a teammate watch the final MP4 end to end before submitting.
 
 ## Cost and cleanup
 
-The cluster costs money for every hour it exists (3 VMs, 2 load balancers, 2 disks). Check current pricing on the GCP console and set a billing budget alert. When the results and screenshots are saved:
+The cluster costs money for every hour it exists (3 VMs, 2 load balancers, 2 disks). The three nodes are most of it, at about $0.20 an hour, or roughly $5 a day if left on. Check current pricing on the GCP console and set a billing budget alert.
 
+**Pause between sessions** (project owner). Scaling the nodes to 0 stops the VM charges. The IPs and the database data are kept:
+```bash
+# pause
+gcloud container clusters resize analytics-cluster --node-pool default-pool --num-nodes 0 --zone us-west1-b
+# resume, then wait until every pod is Running and READY
+gcloud container clusters resize analytics-cluster --node-pool default-pool --num-nodes 3 --zone us-west1-b
+kubectl -n analytics get pods -w
+```
+
+**Delete everything** when the demo is recorded and the results are pushed:
 ```bash
 bash scripts/teardown.sh
 ```
