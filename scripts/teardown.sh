@@ -5,7 +5,7 @@
 # Take your screenshots and copy your results off first: this cannot be undone.
 set -euo pipefail
 CLUSTER="${CLUSTER:-analytics-cluster}"
-ZONE="${ZONE:-us-west1-a}"
+ZONE="${ZONE:-us-west1-b}"
 
 read -r -p "Delete namespace 'analytics' and cluster '$CLUSTER' in $ZONE? Type yes: " answer
 [ "$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
